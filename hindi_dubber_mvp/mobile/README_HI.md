@@ -8,6 +8,23 @@
 - Microsoft Edge Android (latest)
 - Internet (Edge TTS के लिए) — captions videos ही चलेंगी
 
+## Quick Deploy (एक command में Termux setup)
+
+Termux खोलकर यह एक command चलाएँ — repo clone, Python packages install, auto-start boot script और backend start सब हो जाएगा:
+
+```bash
+pkg install -y git && git clone --depth 1 https://github.com/Gopal-prajapati-code/free_youtube_hindi_translator.git ~/hindi_dubber_repo && bash ~/hindi_dubber_repo/hindi_dubber_mvp/mobile/deploy_termux.sh
+```
+
+- Script: `mobile/deploy_termux.sh`
+- Backend background में चालू होगा, logs: `~/hindi-dubber.log`
+- Band करना हो: `pkill -f "python server.py"`
+- दुबारा update/चलाने के लिए: `bash ~/hindi_dubber_repo/hindi_dubber_mvp/mobile/deploy_termux.sh`
+- Userscript URL (Tampermonkey में सीधे add कर सकते हैं):
+  `https://raw.githubusercontent.com/Gopal-prajapati-code/free_youtube_hindi_translator/main/hindi_dubber_mvp/mobile/userscript/hindi-dubber.user.js`
+
+नीचे manual steps भी हैं (अगर quick deploy में कोई दिक्कत आए).
+
 ## Step 1: Termux में backend install करें
 
 Termux खोलें और यह चलाएँ:
