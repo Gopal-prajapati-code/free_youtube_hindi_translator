@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hindi Dubber</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Hindi Dubber</h1>
+        <span id="status" class="badge idle">Stopped</span>
+      </header>
+
+      <p class="hint">
+        Open a YouTube video (or any other video page), start playback, then press Start. YouTube
+        captions are used for sync when available; otherwise speech recognition is used.
+      </p>
+
+      <div class="controls">
+        <label for="voice">Voice</label>
+        <select id="voice">
+          <option value="hi-IN-SwaraNeural">Swara (Female)</option>
+          <option value="hi-IN-MadhurNeural">Madhur (Male)</option>
+        </select>
+      </div>
+
+      <div class="controls">
+        <label for="delay">Audio delay</label>
+        <input id="delay" type="range" min="-1" max="3" step="0.1" value="0" />
+        <span id="delay-val" class="value">0.0s</span>
+      </div>
+
+      <label class="auto-row" for="auto">
+        <input id="auto" type="checkbox" checked />
+        <span>Auto-start &amp; follow video play/pause</span>
+      </label>
+
+      <div id="error" class="error" hidden></div>
+
+      <div class="buttons">
+        <button id="start" type="button" class="primary">Start Hindi Dubbing</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </div>
+
+      <div class="transcript-head">
+        <span>Transcript (English &rarr; Hindi)</span>
+        <button id="clear" type="button" class="link">Clear</button>
+      </div>
+      <div id="transcript" class="transcript">
+        <p class="empty">No translation yet.</p>
+      </div>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

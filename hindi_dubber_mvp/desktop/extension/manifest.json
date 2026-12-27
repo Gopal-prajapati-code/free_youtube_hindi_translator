@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Hindi Dubber - Live English to Hindi",
+  "version": "0.2.0",
+  "description": "Captures the audio of any browser tab and plays live Hindi dubbing using a local backend.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabCapture", "offscreen", "activeTab", "storage"],
+  "host_permissions": ["http://127.0.0.1:8765/*", "http://localhost:8765/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content-main.js"],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Hindi Dubber",
+    "default_popup": "popup.html"
+  }
+}

@@ -1,0 +1,7 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+faster-whisper==1.1.1
+huggingface-hub<1.0
+argostranslate==1.11.0
+edge-tts==7.4.3
+numpy==2.2.2
