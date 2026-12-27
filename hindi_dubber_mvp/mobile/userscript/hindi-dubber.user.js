@@ -3,6 +3,8 @@
 // @namespace    hindi-dubber-mobile
 // @version      0.2.0
 // @description  Plays Hindi dubbed audio synced with YouTube captions using a local Termux backend (captions mode).
+// @updateURL    https://raw.githubusercontent.com/Gopal-prajapati-code/free_youtube_hindi_translator/main/hindi_dubber_mvp/mobile/userscript/hindi-dubber.user.js
+// @downloadURL  https://raw.githubusercontent.com/Gopal-prajapati-code/free_youtube_hindi_translator/main/hindi_dubber_mvp/mobile/userscript/hindi-dubber.user.js
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
 // @grant        GM_xmlhttpRequest
