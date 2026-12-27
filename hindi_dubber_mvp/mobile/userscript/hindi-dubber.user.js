@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hindi Dubber Mobile (YouTube)
 // @namespace    hindi-dubber-mobile
-// @version      0.1.0
+// @version      0.2.0
 // @description  Plays Hindi dubbed audio synced with YouTube captions using a local Termux backend (captions mode).
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -40,6 +40,8 @@
     audioCtx: null,
     tickTimer: null,
     watchTimer: null,
+    videoRef: null,
+    resumeOnPlay: null,
     note: "",
   };
 
@@ -151,16 +153,117 @@
 
   // ---------------- helpers ----------------
 
+  function gmAvailable() {
+    return typeof GM_xmlhttpRequest === "function";
+  }
+
   function gmRequest(opts) {
     return new Promise((resolve, reject) => {
-      GM_xmlhttpRequest(
-        Object.assign({ timeout: 25000 }, opts, {
-          onload: (res) => resolve(res),
-          onerror: () => reject(new Error("Network error")),
-          ontimeout: () => reject(new Error("Request timeout")),
-        })
-      );
+      if (!gmAvailable()) {
+        reject(new Error("GM_xmlhttpRequest not available"));
+        return;
+      }
+      try {
+        GM_xmlhttpRequest(
+          Object.assign({ timeout: 25000 }, opts, {
+            onload: (res) => resolve(res),
+            onerror: () => reject(new Error("GM network error")),
+            ontimeout: () => reject(new Error("GM timeout")),
+          })
+        );
+      } catch (err) {
+        reject(err);
+      }
     });
+  }
+
+  function errText(err) {
+    return String((err && err.message) || err || "unknown error");
+  }
+
+  function logDebug() {
+    try {
+      const args = Array.prototype.slice.call(arguments);
+      console.log.apply(console, ["[HindiDubber]"].concat(args));
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  // Backend GET: browser fetch first (backend has CORS + Private-Network header),
+  // then GM_xmlhttpRequest fallback.
+  async function backendGetText(path) {
+    const url = BACKEND + path;
+    let firstErr = "";
+    try {
+      const r = await fetch(url, { method: "GET", mode: "cors", cache: "no-store" });
+      if (r.ok) return await r.text();
+      firstErr = "HTTP " + r.status;
+    } catch (err) {
+      firstErr = errText(err);
+    }
+    if (gmAvailable()) {
+      try {
+        const res = await gmRequest({ method: "GET", url });
+        if (res.status === 200) return res.responseText || "";
+        firstErr += " / GM HTTP " + res.status;
+      } catch (err) {
+        firstErr += " / GM: " + errText(err);
+      }
+    }
+    throw new Error(firstErr || "network error");
+  }
+
+  // Backend POST /tts: fetch first, GM fallback; returns ArrayBuffer of MP3.
+  async function backendPostTts(payload) {
+    const url = BACKEND + "/tts";
+    const body = JSON.stringify(payload);
+    let firstErr = "";
+    try {
+      const r = await fetch(url, {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      if (r.ok) return await r.arrayBuffer();
+      let detail = "";
+      try {
+        detail = await r.text();
+      } catch (_err) {
+        // ignore
+      }
+      firstErr = "HTTP " + r.status + (detail ? " " + detail.slice(0, 120) : "");
+    } catch (err) {
+      firstErr = errText(err);
+    }
+    if (gmAvailable()) {
+      try {
+        const res = await gmRequest({
+          method: "POST",
+          url,
+          headers: { "Content-Type": "application/json" },
+          data: body,
+          responseType: "arraybuffer",
+        });
+        if (res.status === 200 && res.response) return res.response;
+        firstErr += " / GM HTTP " + res.status;
+      } catch (err) {
+        firstErr += " / GM: " + errText(err);
+      }
+    }
+    throw new Error(firstErr || "network error");
+  }
+
+  async function waitForVideo(timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const v = getVideo();
+      if (v) return v;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return null;
   }
 
   function getVideo() {
@@ -214,13 +317,24 @@
     } catch (_err) {
       // ignore
     }
+    const watchUrl = "https://www.youtube.com/watch?v=" + encodeURIComponent(videoId) + "&hl=en";
+    let pageText = "";
     try {
-      const res = await gmRequest({
-        method: "GET",
-        url: "https://www.youtube.com/watch?v=" + encodeURIComponent(videoId) + "&hl=en",
-      });
-      const text = res.responseText || "";
-      const m = text.match(/"captionTracks":(\[.*?\])/);
+      const r = await fetch(watchUrl, { credentials: "include" });
+      if (r.ok) pageText = await r.text();
+    } catch (_err) {
+      // cross-origin on m.youtube.com; GM below
+    }
+    if (!pageText && gmAvailable()) {
+      try {
+        const res = await gmRequest({ method: "GET", url: watchUrl });
+        if (res.status === 200) pageText = res.responseText || "";
+      } catch (_err) {
+        // ignore
+      }
+    }
+    if (pageText) {
+      const m = pageText.match(/"captionTracks":(\[.*?\])/);
       if (m) {
         try {
           const t = pickEnTrack(JSON.parse(m[1].replace(/\\u0026/g, "&")));
@@ -229,8 +343,6 @@
           // ignore
         }
       }
-    } catch (_err) {
-      // ignore
     }
     return null;
   }
@@ -240,21 +352,32 @@
     if (tlang) url += "&tlang=" + encodeURIComponent(tlang);
 
     let text = "";
+    let errDetail = "";
+    // 1) page fetch: same-origin with cookies when on www.youtube.com
     try {
-      const res = await gmRequest({ method: "GET", url });
-      if (res.status === 200) text = res.responseText || "";
-    } catch (_err) {
-      // ignore
+      const r = await fetch(url, { credentials: "include" });
+      if (r.ok) text = await r.text();
+      else errDetail = "HTTP " + r.status;
+    } catch (err) {
+      errDetail = errText(err);
     }
-    if (!text || text.length < 5) {
+    // 2) GM fallback: works cross-origin (m.youtube.com) and carries cookies
+    if ((!text || text.length < 5) && gmAvailable()) {
       try {
-        const r = await fetch(url, { credentials: "include" });
-        if (r.ok) text = await r.text();
-      } catch (_err) {
-        // ignore
+        const res = await gmRequest({ method: "GET", url });
+        if (res.status === 200 && res.responseText && res.responseText.length >= 5) {
+          text = res.responseText;
+        } else {
+          errDetail += " / GM HTTP " + res.status;
+        }
+      } catch (err) {
+        errDetail += " / GM: " + errText(err);
       }
     }
-    if (!text || text.length < 5) return null;
+    if (!text || text.length < 5) {
+      logDebug("caption fetch failed", url.slice(0, 100), errDetail);
+      return null;
+    }
     let data;
     try {
       data = JSON.parse(text);
@@ -337,28 +460,47 @@
     });
   }
 
+  function desktopSiteHint() {
+    return location.hostname.indexOf("m.youtube.com") === 0
+      ? " Tip: open Edge menu and enable Desktop site, then refresh this page."
+      : "";
+  }
+
   async function loadCaptions(videoId) {
-    const base = await findCaptionBase(videoId);
-    if (!base) return { error: "No English captions found for this video (mobile works with captioned videos only)." };
-    const enEvents = await fetchCaptionEvents(base, null);
-    if (!enEvents) return { error: "Could not load English captions." };
-    const lines = mergeEnglishEvents(enEvents);
-    if (!lines.length) return { error: "Captions are empty." };
-    const hiEvents = await fetchCaptionEvents(base, "hi");
-    const merged = attachHindi(lines, hiEvents);
-    return { lines: merged, translated: Boolean(hiEvents && hiEvents.length) };
+    try {
+      const base = await findCaptionBase(videoId);
+      if (!base) {
+        return {
+          error:
+            "No English captions found for this video (mobile works with captioned videos only)." +
+            desktopSiteHint(),
+        };
+      }
+      const enEvents = await fetchCaptionEvents(base, null);
+      if (!enEvents) {
+        return { error: "Could not load English captions." + desktopSiteHint() };
+      }
+      const lines = mergeEnglishEvents(enEvents);
+      if (!lines.length) return { error: "Captions are empty." };
+      const hiEvents = await fetchCaptionEvents(base, "hi");
+      logDebug("captions loaded", lines.length, "lines; translated:", Boolean(hiEvents && hiEvents.length));
+      const merged = attachHindi(lines, hiEvents);
+      return { lines: merged, translated: Boolean(hiEvents && hiEvents.length) };
+    } catch (err) {
+      return { error: "Caption error: " + errText(err) + desktopSiteHint() };
+    }
   }
 
   // ---------------- audio backend ----------------
 
   async function checkBackend() {
     try {
-      const res = await gmRequest({ method: "GET", url: BACKEND + "/health" });
-      if (res.status !== 200) return false;
-      const data = JSON.parse(res.responseText || "{}");
-      return Boolean(data.ready);
-    } catch (_err) {
-      return false;
+      const text = await backendGetText("/health");
+      const data = JSON.parse(text || "{}");
+      if (data && data.ready) return { ok: true, detail: "" };
+      return { ok: false, detail: "backend replied but not ready" };
+    } catch (err) {
+      return { ok: false, detail: errText(err) };
     }
   }
 
@@ -378,28 +520,24 @@
     const line = state.lines[id];
     if (!line || !line.hi) return;
     state.pending.add(id);
-    gmRequest({
-      method: "POST",
-      url: BACKEND + "/tts",
-      headers: { "Content-Type": "application/json" },
-      data: JSON.stringify({ text: line.hi, voice: state.voice, rate: DEFAULT_RATE }),
-      responseType: "arraybuffer",
-    })
-      .then((res) => {
+    backendPostTts({ text: line.hi, voice: state.voice, rate: DEFAULT_RATE })
+      .then((buffer) => {
         state.pending.delete(id);
-        if (res.status !== 200) {
-          setNote("Hindi voice failed (" + res.status + "). Check internet.");
-          return null;
-        }
-        return decodeAudio(res.response).then((buffer) => {
+        return decodeAudio(buffer).then((decoded) => {
           if (!state.active) return;
-          state.audio.set(id, buffer);
+          state.audio.set(id, decoded);
           tick();
         });
       })
-      .catch(() => {
+      .catch((err) => {
         state.pending.delete(id);
-        setNote("Hindi voice request failed. Is Termux backend running?");
+        const detail = errText(err);
+        logDebug("TTS failed", detail);
+        if (detail.indexOf("HTTP 5") === 0) {
+          setNote("Hindi voice failed (" + detail.slice(0, 60) + "). Check internet.");
+        } else {
+          setNote("Backend /tts failed: " + detail.slice(0, 90) + " — Is Termux backend running?");
+        }
       });
   }
 
@@ -537,6 +675,15 @@
     state.lines = [];
     state.audio.clear();
     state.pending.clear();
+    if (state.videoRef && state.resumeOnPlay) {
+      try {
+        state.videoRef.removeEventListener("play", state.resumeOnPlay, true);
+      } catch (_err) {
+        // ignore
+      }
+    }
+    state.videoRef = null;
+    state.resumeOnPlay = null;
     const video = getVideo();
     if (video) {
       try {
@@ -576,7 +723,7 @@
       return;
     }
 
-    const video = getVideo();
+    const video = await waitForVideo(5000);
     if (!video) {
       setNote("Open a YouTube video first.");
       startBtn.disabled = false;
@@ -585,9 +732,10 @@
       return;
     }
 
-    const backendOk = await checkBackend();
-    if (!backendOk) {
-      setNote("Local backend not reachable. In Termux run: bash run.sh");
+    const backend = await checkBackend();
+    if (!backend.ok) {
+      logDebug("backend check failed", backend.detail);
+      setNote("Backend not reachable (" + backend.detail + "). In Termux run: bash run.sh");
       startBtn.disabled = false;
       stopBtn.disabled = true;
       setBadge("Stopped", "");
@@ -625,6 +773,30 @@
     state.wasMuted = Boolean(video.muted);
     video.muted = true;
     state.active = true;
+
+    // Mobile browsers may keep AudioContext suspended after async work;
+    // the video "play" tap is a user gesture, so resume audio there.
+    if (state.audioCtx && state.audioCtx.state === "suspended") {
+      try {
+        await state.audioCtx.resume();
+      } catch (_err) {
+        // resume will be retried on play
+      }
+    }
+    if (state.videoRef && state.resumeOnPlay) {
+      try {
+        state.videoRef.removeEventListener("play", state.resumeOnPlay, true);
+      } catch (_err) {
+        // ignore
+      }
+    }
+    state.videoRef = video;
+    state.resumeOnPlay = () => {
+      if (state.audioCtx && state.audioCtx.state === "suspended") {
+        state.audioCtx.resume().catch(() => {});
+      }
+    };
+    video.addEventListener("play", state.resumeOnPlay, true);
 
     showLine(null);
     hiEl.textContent = "Ready. Play the video.";

@@ -78,6 +78,15 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def allow_private_network(request, call_next):
+    response = await call_next(request)
+    # Chrome Private Network Access: an HTTPS public page (youtube.com) fetching
+    # http://127.0.0.1 needs this header on the CORS preflight/response.
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
+
+
 @app.get("/health")
 async def health():
     return {"ready": True, "voices": VOICES, "defaultVoice": DEFAULT_VOICE, "cacheItems": len(cache)}

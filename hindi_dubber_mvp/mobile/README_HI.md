@@ -91,9 +91,11 @@ cd /sdcard/hindi_dubber_mvp/mobile/backend && bash run.sh &
 - Personal use; content rights और YouTube terms का पालन करें
 
 ## Troubleshooting
-- **"Local backend not reachable"** → Termux में `bash run.sh` चालू है? browser में `http://127.0.0.1:8765/health` खोलकर देखें
+- **"Backend not reachable (…)"** → Termux में `bash run.sh` चालू है? Phone browser में `http://127.0.0.1:8765/health` खोलकर देखें. Userscript (v0.2.0+) पहले सीधा fetch करता है (backend CORS + Private-Network header भेजता है), फिर `GM_xmlhttpRequest` fallback — panel पर bracket में असली error दिखता है, उसे भेजें
 - **"No English captions found"** → video में English captions नहीं हैं; दूसरी video पर try करें
-- **Panel नहीं दिख रहा** → Tampermonkey में script enabled है? page refresh करें; Edge में Desktop site ON करके देखें
-- **आवाज़ नहीं आई** → phone media volume, Start के बाद video play किया?, panel status "Ready/Live" देखें
+- **"Could not load English captions" / captions fetch failed** → `m.youtube.com` पर पेज fetch cross-origin block हो सकता है; Edge menu → **Desktop site** ON करके refresh करें (www.youtube.com पर सब same-origin हो जाता है)
+- **Panel नहीं दिख रहा** → Tampermonkey में script enabled है? page refresh करें; Tampermonkey settings में userscripts allowed हैं? YouTube पर Tampermonkey icon/menu में script active दिखता है?
+- **आवाज़ नहीं आई** → phone media volume, Start के बाद video play किया?, panel status "Ready/Live" देखें; पहली बार play tap करते ही audio resume होती है
 - **captions load नहीं हुए** → internet, या video को desktop site mode में खोलें
 - **Edge Extensions menu नहीं** → Edge Play Store से update करें; न मिले तो बताइए (alternative: Quetta/Lemur browser, या desktop setup)
+- **Debug logs** → Edge remote debug नहीं है तो panel के error text/note को screenshot करके भेजें (हर error में असली कारण bracket में होता है)
