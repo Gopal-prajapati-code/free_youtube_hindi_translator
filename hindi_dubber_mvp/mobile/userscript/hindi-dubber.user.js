@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hindi Dubber Mobile (YouTube)
 // @namespace    hindi-dubber-mobile
-// @version      0.2.0
+// @version      0.3.0
 // @description  Plays Hindi dubbed audio synced with YouTube captions using a local Termux backend (captions mode).
 // @updateURL    https://raw.githubusercontent.com/Gopal-prajapati-code/free_youtube_hindi_translator/main/hindi_dubber_mvp/mobile/userscript/hindi-dubber.user.js
 // @downloadURL  https://raw.githubusercontent.com/Gopal-prajapati-code/free_youtube_hindi_translator/main/hindi_dubber_mvp/mobile/userscript/hindi-dubber.user.js
@@ -20,7 +20,7 @@
   "use strict";
 
   const BACKEND = "http://127.0.0.1:8765";
-  const LOOKAHEAD_MS = 12000;
+  const LOOKAHEAD_MS = 14000;
   const GRACE_BEFORE_MS = 150;
   const TOLERANCE_AFTER_MS = 1400;
   const MAX_PENDING_TTS = 2;
@@ -33,6 +33,8 @@
     lines: [],
     audio: new Map(),
     pending: new Set(),
+    pendingTranslate: new Set(),
+    translateFailed: new Set(),
     currentId: null,
     currentSource: null,
     currentInfo: null,
@@ -83,7 +85,7 @@
   root.id = "hdd-root";
 
   const head = el("div", "hdd-head");
-  const title = el("span", "", "Hindi Dubber");
+  const title = el("span", "", "Hindi Dubber v0.3");
   const headRight = el("span");
   const badge = el("span", "hdd-badge", "Stopped");
   const collapseBtn = el("button", "hdd-collapse", "\u2212");
@@ -200,7 +202,13 @@
     try {
       const r = await fetch(url, { method: "GET", mode: "cors", cache: "no-store" });
       if (r.ok) return await r.text();
-      firstErr = "HTTP " + r.status;
+      let detail = "";
+      try {
+        detail = await r.text();
+      } catch (_err) {
+        // ignore
+      }
+      firstErr = "HTTP " + r.status + (detail ? " " + detail.slice(0, 160) : "");
     } catch (err) {
       firstErr = errText(err);
     }
@@ -208,7 +216,7 @@
       try {
         const res = await gmRequest({ method: "GET", url });
         if (res.status === 200) return res.responseText || "";
-        firstErr += " / GM HTTP " + res.status;
+        firstErr += " / GM HTTP " + res.status + ((res.responseText || "").slice(0, 160));
       } catch (err) {
         firstErr += " / GM: " + errText(err);
       }
@@ -250,6 +258,47 @@
           responseType: "arraybuffer",
         });
         if (res.status === 200 && res.response) return res.response;
+        firstErr += " / GM HTTP " + res.status;
+      } catch (err) {
+        firstErr += " / GM: " + errText(err);
+      }
+    }
+    throw new Error(firstErr || "network error");
+  }
+
+  // Backend POST JSON (fetch first, GM fallback).
+  async function backendPostJson(path, payload) {
+    const url = BACKEND + path;
+    const body = JSON.stringify(payload);
+    let firstErr = "";
+    try {
+      const r = await fetch(url, {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      if (r.ok) return await r.json();
+      let detail = "";
+      try {
+        detail = await r.text();
+      } catch (_err) {
+        // ignore
+      }
+      firstErr = "HTTP " + r.status + (detail ? " " + detail.slice(0, 120) : "");
+    } catch (err) {
+      firstErr = errText(err);
+    }
+    if (gmAvailable()) {
+      try {
+        const res = await gmRequest({
+          method: "POST",
+          url,
+          headers: { "Content-Type": "application/json" },
+          data: body,
+        });
+        if (res.status === 200) return JSON.parse(res.responseText || "{}");
         firstErr += " / GM HTTP " + res.status;
       } catch (err) {
         firstErr += " / GM: " + errText(err);
@@ -458,7 +507,7 @@
     }
     return lines.map((line, i) => {
       const hi = buckets[i].join(" ").replace(/\s+/g, " ").trim();
-      return { startMs: line.startMs, endMs: line.endMs, en: line.en, hi: hi || line.en };
+      return { startMs: line.startMs, endMs: line.endMs, en: line.en, hi: hi || null };
     });
   }
 
@@ -468,7 +517,28 @@
       : "";
   }
 
+  async function loadCaptionsFromBackend(videoId) {
+    const text = await backendGetText("/captions?v=" + encodeURIComponent(videoId));
+    const data = JSON.parse(text || "{}");
+    if (!data || !Array.isArray(data.lines) || !data.lines.length) return null;
+    return data.lines.map((l) => ({ startMs: l.startMs, endMs: l.endMs, en: l.en, hi: null }));
+  }
+
   async function loadCaptions(videoId) {
+    let backendErr = "";
+    // 1) Backend (yt-dlp) — reliable; Hindi is translated lazily per line.
+    try {
+      const lines = await loadCaptionsFromBackend(videoId);
+      if (lines) {
+        logDebug("captions from backend", lines.length, "lines");
+        return { lines, translated: false };
+      }
+      backendErr = "backend returned no lines";
+    } catch (err) {
+      backendErr = errText(err);
+      logDebug("backend captions failed:", backendErr);
+    }
+    // 2) Browser fallback: page timedtext.
     try {
       const base = await findCaptionBase(videoId);
       if (!base) {
@@ -480,13 +550,19 @@
       }
       const enEvents = await fetchCaptionEvents(base, null);
       if (!enEvents) {
-        return { error: "Could not load English captions." + desktopSiteHint() };
+        return {
+          error:
+            "Could not load English captions. Backend: " +
+            backendErr.slice(0, 140) +
+            ". Tip: rerun deploy_termux.sh on the phone so mobile backend has yt-dlp." +
+            desktopSiteHint(),
+        };
       }
       const lines = mergeEnglishEvents(enEvents);
       if (!lines.length) return { error: "Captions are empty." };
       const hiEvents = await fetchCaptionEvents(base, "hi");
-      logDebug("captions loaded", lines.length, "lines; translated:", Boolean(hiEvents && hiEvents.length));
-      const merged = attachHindi(lines, hiEvents);
+      logDebug("captions loaded from browser", lines.length, "lines; translated:", Boolean(hiEvents && hiEvents.length));
+      const merged = hiEvents && hiEvents.length ? attachHindi(lines, hiEvents) : lines.map((l) => Object.assign({}, l, { hi: null }));
       return { lines: merged, translated: Boolean(hiEvents && hiEvents.length) };
     } catch (err) {
       return { error: "Caption error: " + errText(err) + desktopSiteHint() };
@@ -515,6 +591,27 @@
         reject(err);
       }
     });
+  }
+
+  function requestTranslate(id) {
+    if (state.pendingTranslate.has(id) || state.translateFailed.has(id)) return;
+    const line = state.lines[id];
+    if (!line || line.hi) return;
+    state.pendingTranslate.add(id);
+    backendPostJson("/translate", { text: line.en, target: "hi" })
+      .then((data) => {
+        state.pendingTranslate.delete(id);
+        line.hi = data && data.text ? String(data.text) : line.en;
+        tick();
+      })
+      .catch((err) => {
+        state.pendingTranslate.delete(id);
+        state.translateFailed.add(id);
+        line.hi = line.en;
+        logDebug("translate failed", errText(err));
+        setNote("Hindi translation failed (" + errText(err).slice(0, 60) + "). Using English text.");
+        tick();
+      });
   }
 
   function requestTts(id) {
@@ -606,16 +703,24 @@
       if (line && line.endMs < vt - 30000) state.audio.delete(i);
     }
 
-    // Prefetch audio ahead of video time (also while paused, for instant start).
-    let pendingCount = state.pending.size;
+    // Prefetch (translate -> TTS) ahead of video time, also while paused for instant start.
+    let pendingTts = state.pending.size;
+    let pendingTr = state.pendingTranslate.size;
     for (let i = 0; i < state.lines.length; i++) {
       const line = state.lines[i];
       if (line.endMs < vt - 1500) continue;
       if (line.startMs > vt + LOOKAHEAD_MS) break;
+      if (!line.hi) {
+        if (pendingTr >= MAX_PENDING_TTS) continue;
+        if (state.pendingTranslate.has(i) || state.translateFailed.has(i)) continue;
+        requestTranslate(i);
+        pendingTr++;
+        continue;
+      }
       if (state.audio.has(i) || state.pending.has(i)) continue;
-      if (pendingCount >= MAX_PENDING_TTS) break;
+      if (pendingTts >= MAX_PENDING_TTS) continue;
       requestTts(i);
-      pendingCount++;
+      pendingTts++;
     }
 
     if (video.paused || video.seeking) {
@@ -658,6 +763,8 @@
     state.lines = [];
     state.audio = new Map();
     state.pending = new Set();
+    state.pendingTranslate = new Set();
+    state.translateFailed = new Set();
     state.currentId = null;
     showLine(null);
     hiEl.textContent = "Loading captions...";
@@ -677,6 +784,8 @@
     state.lines = [];
     state.audio.clear();
     state.pending.clear();
+    state.pendingTranslate.clear();
+    state.translateFailed.clear();
     if (state.videoRef && state.resumeOnPlay) {
       try {
         state.videoRef.removeEventListener("play", state.resumeOnPlay, true);
@@ -764,14 +873,12 @@
       hiEl.textContent = "Not supported on this video.";
       return;
     }
-    if (!result.translated) {
-      setNote("Hindi captions not available; reading English text with Hindi voice.");
-    }
-
     state.videoId = videoId;
     state.lines = result.lines;
     state.audio = new Map();
     state.pending = new Set();
+    state.pendingTranslate = new Set();
+    state.translateFailed = new Set();
     state.wasMuted = Boolean(video.muted);
     video.muted = true;
     state.active = true;
@@ -824,7 +931,9 @@
         state.lines = res.lines;
         state.audio = new Map();
         state.pending = new Set();
-        setNote(res.translated ? "" : "Hindi captions not available; reading English text with Hindi voice.");
+        state.pendingTranslate = new Set();
+        state.translateFailed = new Set();
+        setNote("");
         hiEl.textContent = "Ready. Play the video.";
       }
     }, 1000);

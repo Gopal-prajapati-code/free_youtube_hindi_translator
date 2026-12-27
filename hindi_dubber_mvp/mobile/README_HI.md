@@ -1,6 +1,9 @@
 # Hindi Dubber — Mobile Setup (Android Edge + Termux)
 
-यह mobile-only setup है. Desktop setup अलग folder `desktop/` में है. Mobile में **captions mode** चलता है: YouTube के English captions + YouTube की Hindi translated captions से text/timing लिया जाता है, और Hindi voice Edge TTS (phone पर Termux backend) से बनती है. कोई Whisper/Argos नहीं, इसलिए phone पर हल्का चलता है.
+यह mobile-only setup है. Desktop setup अलग folder `desktop/` में है. Mobile में **captions mode** चलता है:
+- Backend (`yt-dlp`) YouTube से **English captions + timings** लाता है (`GET /captions?v=VIDEO_ID`) — browser का timedtext अक्सर खाली/429 देता है, इसलिए यह ज़रूरी है
+- हर line का Hindi अनुवाद backend करता है (`POST /translate`, Google का free endpoint, कोई API key नहीं)
+- Hindi voice Edge TTS से बनती है (`POST /tts`); कोई Whisper/Argos नहीं, इसलिए phone पर हल्का चलता है
 
 ## Requirements
 - Android phone (Termux सिर्फ Android पर है)
@@ -19,7 +22,9 @@ pkg install -y git && git clone --depth 1 https://github.com/Gopal-prajapati-cod
 - Script: `mobile/deploy_termux.sh`
 - Backend background में चालू होगा, logs: `~/hindi-dubber.log`
 - Band करना हो: `pkill -f "python server.py"`
-- दुबारा update/चलाने के लिए: `bash ~/hindi_dubber_repo/hindi_dubber_mvp/mobile/deploy_termux.sh`
+- **पहले से install है? Update करने के लिए वही deploy command दुबारा चलाएँ** — यह `git pull` करके नए packages (जैसे `yt-dlp`) install करके backend restart करता है:
+  `bash ~/hindi_dubber_repo/hindi_dubber_mvp/mobile/deploy_termux.sh`
+- Userscript panel के header में version दिखता है (latest: **Hindi Dubber v0.3**); Tampermonkey में script update करने पर यह बदल जाएगा
 - Userscript URL (Tampermonkey में सीधे add कर सकते हैं):
   `https://raw.githubusercontent.com/Gopal-prajapati-code/free_youtube_hindi_translator/main/hindi_dubber_mvp/mobile/userscript/hindi-dubber.user.js`
 

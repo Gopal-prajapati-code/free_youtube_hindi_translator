@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+import urllib.request
 from contextlib import asynccontextmanager, suppress
 
 os.environ.setdefault("ARGOS_CHUNK_TYPE", "MINISBD")
@@ -18,6 +19,7 @@ for _stream in (sys.stdout, sys.stderr):
 import edge_tts
 import numpy as np
 import uvicorn
+import yt_dlp
 from argostranslate import package as argos_package
 from argostranslate import translate as argos_translate
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -27,6 +29,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("hindi-dubber")
 logging.getLogger("argostranslate").setLevel(logging.WARNING)
 logging.getLogger("faster_whisper").setLevel(logging.WARNING)
+logging.getLogger("yt_dlp").setLevel(logging.ERROR)
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -184,6 +187,76 @@ def merge_caption_events(events: list) -> list[dict]:
     return lines
 
 
+def fetch_english_caption_events(video_id: str) -> list[dict]:
+    """Fetch English captions (json3) via yt-dlp. Browser timedtext often returns
+    empty/429 for auto-generated tracks; yt-dlp's extracted URL works."""
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "socket_timeout": 20,
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    if not isinstance(info, dict):
+        return []
+
+    url = None
+    for store in (info.get("subtitles") or {}, info.get("automatic_captions") or {}):
+        candidates = store.get("en")
+        if not candidates:
+            for key, value in store.items():
+                if key == "en" or key.startswith("en-"):
+                    candidates = value
+                    break
+        if candidates:
+            for fmt in candidates:
+                if isinstance(fmt, dict) and fmt.get("ext") == "json3" and fmt.get("url"):
+                    url = fmt["url"]
+                    break
+        if url:
+            break
+    if not url:
+        return []
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=25) as res:
+        raw = res.read()
+    if not raw:
+        return []
+    data = json.loads(raw.decode("utf-8", errors="replace"))
+    events: list[dict] = []
+    if isinstance(data, dict):
+        for ev in data.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            segs = ev.get("segs")
+            if not isinstance(segs, list):
+                continue
+            text = "".join(str(s.get("utf8", "")) for s in segs if isinstance(s, dict))
+            text = re.sub(r"\s+", " ", text.replace("\n", " ")).strip()
+            if not text:
+                continue
+            events.append(
+                {
+                    "tStartMs": int(ev.get("tStartMs", 0) or 0),
+                    "dDurationMs": int(ev.get("dDurationMs", 0) or 0),
+                    "segs": [{"utf8": text}],
+                }
+            )
+    return events
+
+
 def load_engines():
     try:
         log.info("Loading faster-whisper '%s' (%s, %s threads)...", MODEL_SIZE, COMPUTE_TYPE, CPU_THREADS)
@@ -273,6 +346,7 @@ class DubbingSession:
         # begins immediately on play. Once playback has started, pausing stops
         # all further translation/TTS until resume.
         self.prefetch_paused = True
+        self.extra_tasks: set[asyncio.Task] = set()
 
         self.worker = asyncio.create_task(self._process_loop())
         self.tts_worker = asyncio.create_task(self._tts_loop())
@@ -296,7 +370,31 @@ class DubbingSession:
         if self.mode == "pending":
             await self._set_mode("audio")
 
+    async def _load_captions_from_backend(self, video_id: str):
+        log.info("Fetching captions for %s via backend (yt-dlp)...", video_id)
+        try:
+            events = await asyncio.to_thread(fetch_english_caption_events, video_id)
+        except Exception:
+            log.exception("Backend caption fetch failed")
+            events = []
+        lines = merge_caption_events(events) if events else []
+        if not lines:
+            await self._set_mode("audio")
+            return
+        if self.mode == "captions" and self.lines:
+            # Already have captions from another source; keep them.
+            return
+        self.lines = lines
+        self.line_cache = {}
+        self.seq = 0
+        self.prefetch_paused = True
+        await self.send({"type": "reset"})
+        await self._set_mode("captions")
+        log.info("Backend captions ready: %d lines for %s", len(lines), video_id)
+
     async def _set_mode(self, mode: str):
+        if self.mode_task and not self.mode_task.done():
+            self.mode_task.cancel()
         if self.mode == mode:
             return
         self.mode = mode
@@ -373,6 +471,17 @@ class DubbingSession:
                 log.info("Received %d caption lines (video %sms).", len(lines), msg.get("videoMs"))
             else:
                 await self._set_mode("audio")
+
+        elif mtype == "captions-request":
+            video_id = str(msg.get("videoId") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id):
+                await self._set_mode("audio")
+                return
+            if self.mode_task and not self.mode_task.done():
+                self.mode_task.cancel()
+            task = asyncio.create_task(self._load_captions_from_backend(video_id))
+            self.extra_tasks.add(task)
+            task.add_done_callback(self.extra_tasks.discard)
 
         elif mtype in ("captions-failed",):
             await self._set_mode("audio")
@@ -566,6 +675,8 @@ class DubbingSession:
 
     async def aclose(self):
         self.closed = True
+        for task in self.extra_tasks:
+            task.cancel()
         tasks = (self.worker, self.tts_worker, self.caption_task, self.mode_task)
         for task in tasks:
             task.cancel()

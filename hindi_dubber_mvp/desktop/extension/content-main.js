@@ -23,6 +23,18 @@
     return location.pathname + "|" + (params.get("v") || "");
   }
 
+  function getVideoId() {
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.get("v")) return u.searchParams.get("v");
+      const m = u.pathname.match(/\/shorts\/([^/?#]+)/);
+      if (m) return m[1];
+    } catch (_err) {
+      // ignore
+    }
+    return null;
+  }
+
   function findCaptionTrack() {
     const candidates = [];
     try {
@@ -61,10 +73,11 @@
   }
 
   async function loadCaptions() {
+    const videoId = getVideoId();
     try {
       const track = findCaptionTrack();
       if (!track) {
-        post({ kind: "captions", events: null, error: "no english caption track" });
+        post({ kind: "captions", events: null, videoId, error: "no english caption track" });
         return;
       }
       const url = track.baseUrl + (track.baseUrl.indexOf("fmt=") === -1 ? "&fmt=json3" : "");
@@ -85,9 +98,9 @@
         }
       }
       if (!events.length) throw new Error("empty captions");
-      post({ kind: "captions", events, lang: track.languageCode, auto: track.kind === "asr" });
+      post({ kind: "captions", events, videoId, lang: track.languageCode, auto: track.kind === "asr" });
     } catch (err) {
-      post({ kind: "captions", events: null, error: String((err && err.message) || err) });
+      post({ kind: "captions", events: null, videoId, error: String((err && err.message) || err) });
     }
   }
 

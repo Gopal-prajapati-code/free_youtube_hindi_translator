@@ -7,7 +7,13 @@
     if (!data || data.source !== "hd-timing") return;
     if (data.kind === "captions") {
       chrome.runtime
-        .sendMessage({ to: "offscreen", type: "captions", events: data.events || null, error: data.error || null })
+        .sendMessage({
+          to: "offscreen",
+          type: "captions",
+          events: data.events || null,
+          videoId: data.videoId || null,
+          error: data.error || null,
+        })
         .catch(() => {});
     } else if (data.kind === "video-state") {
       chrome.runtime

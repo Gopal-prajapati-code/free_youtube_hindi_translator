@@ -549,6 +549,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             videoMs: Math.round(estimatedVideoMs()),
           })
         );
+      } else if (msg.videoId) {
+        // Browser timedtext failed (empty/429): backend fetches captions via yt-dlp.
+        socket.send(JSON.stringify({ type: "captions-request", videoId: msg.videoId }));
       } else {
         socket.send(JSON.stringify({ type: "mode", mode: "audio" }));
       }
