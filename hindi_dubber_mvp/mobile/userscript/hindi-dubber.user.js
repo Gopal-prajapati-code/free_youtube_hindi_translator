@@ -460,6 +460,12 @@
     const nowVideoMs = video.currentTime * 1000;
     const vt = nowVideoMs - state.delayMs;
 
+    // Long videos: keep memory bounded by evicting decoded audio well in the past.
+    for (const i of Array.from(state.audio.keys())) {
+      const line = state.lines[i];
+      if (line && line.endMs < vt - 30000) state.audio.delete(i);
+    }
+
     // Prefetch audio ahead of video time (also while paused, for instant start).
     let pendingCount = state.pending.size;
     for (let i = 0; i < state.lines.length; i++) {

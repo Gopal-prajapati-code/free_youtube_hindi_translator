@@ -551,6 +551,13 @@ class DubbingSession:
                     # Video seeked far while we were generating: re-evaluate window.
                     if abs(self.video_ms - window_start) > 4000:
                         break
+
+                # Long videos (hours): keep memory bounded by dropping cached
+                # audio for lines well in the past. It is re-synthesized if the
+                # user seeks back.
+                for old_idx, old_entry in self.line_cache.items():
+                    if old_entry.get("audio_b64") and self.lines[old_idx]["endMs"] < self.video_ms - 30000:
+                        old_entry["audio_b64"] = None
             except asyncio.CancelledError:
                 raise
             except Exception:

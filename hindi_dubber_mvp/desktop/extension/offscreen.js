@@ -163,6 +163,13 @@ function tickCaptions() {
   }
   const vt = estimatedVideoMs();
 
+  // Long videos: keep memory bounded by evicting decoded audio well in the past.
+  for (const item of lines.values()) {
+    if (item.audio && typeof item.endMs === "number" && item.endMs < vt - 30000) {
+      delete item.audio;
+    }
+  }
+
   let target = null;
   for (const item of lines.values()) {
     if (!item.audio || typeof item.startMs !== "number") continue;
